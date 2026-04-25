@@ -3,6 +3,7 @@ package pihole
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -28,6 +29,11 @@ const (
 	MetricsCollectionSuccess
 	MetricsCollectionError
 	MetricsCollectionTimeout
+)
+
+const (
+	queryResponseTimeLookback   = 5 * time.Minute
+	queryResponseTimeMaxSamples = 10000
 )
 
 func (status ClientStatus) String() string {
@@ -76,8 +82,8 @@ func (c *Client) String() string {
 
 func (c *Client) CollectMetricsAsync(writer http.ResponseWriter, request *http.Request) {
 	log.Debugf("Collecting from %s", c.config.PIHoleHostname)
-	if stats, blockedDomains, permittedDomains, clients, upstreams, piHoleStatus, err := c.getStatistics(); err == nil {
-		c.setMetrics(stats, blockedDomains, permittedDomains, clients, upstreams, piHoleStatus)
+	if stats, blockedDomains, permittedDomains, clients, upstreams, piHoleStatus, queryResponseTimes, err := c.getStatistics(); err == nil {
+		c.setMetrics(stats, blockedDomains, permittedDomains, clients, upstreams, piHoleStatus, queryResponseTimes)
 		c.Status <- &ClientChannel{Status: MetricsCollectionSuccess, Err: nil}
 		log.Debugf("New tick of statistics from %s: %s", c.config.PIHoleHostname, stats)
 	} else {
@@ -86,11 +92,11 @@ func (c *Client) CollectMetricsAsync(writer http.ResponseWriter, request *http.R
 }
 
 func (c *Client) CollectMetrics(writer http.ResponseWriter, request *http.Request) error {
-	stats, blockedDomains, permittedDomains, clients, upstreams, piHoleStatus, err := c.getStatistics()
+	stats, blockedDomains, permittedDomains, clients, upstreams, piHoleStatus, queryResponseTimes, err := c.getStatistics()
 	if err != nil {
 		return err
 	}
-	c.setMetrics(stats, blockedDomains, permittedDomains, clients, upstreams, piHoleStatus)
+	c.setMetrics(stats, blockedDomains, permittedDomains, clients, upstreams, piHoleStatus, queryResponseTimes)
 	log.Debugf("New tick of statistics from %s: %s", c.config.PIHoleHostname, stats)
 	return nil
 }
@@ -99,7 +105,7 @@ func (c *Client) GetHostname() string {
 	return c.config.PIHoleHostname
 }
 
-func (c *Client) setMetrics(stats *StatsSummary, blockedDomains *TopDomains, permittedDomains *TopDomains, clients *[]PiHoleClient, upstreams *Upstreams, piHoleStatus *BlockingStatus) {
+func (c *Client) setMetrics(stats *StatsSummary, blockedDomains *TopDomains, permittedDomains *TopDomains, clients *[]PiHoleClient, upstreams *Upstreams, piHoleStatus *BlockingStatus, queryResponseTimes *QueryResponseTimeSummary) {
 	metrics.DomainsBlocked.WithLabelValues(c.config.PIHoleHostname).Set(float64(stats.Gravity.DomainsBeingBlocked))
 	metrics.DNSQueriesToday.WithLabelValues(c.config.PIHoleHostname).Set(float64(stats.Queries.Total))
 	metrics.AdsBlockedToday.WithLabelValues(c.config.PIHoleHostname).Set(float64(stats.Queries.Blocked))
@@ -150,12 +156,20 @@ func (c *Client) setMetrics(stats *StatsSummary, blockedDomains *TopDomains, per
 		metrics.ForwardDestinationsResponseVariance.WithLabelValues(c.config.PIHoleHostname, upstream.IP, upstream.Name).Set(upstream.Statistics.Variance)
 	}
 
+	metrics.QueryResponseTime.WithLabelValues(c.config.PIHoleHostname, "average").Set(queryResponseTimes.Average)
+	metrics.QueryResponseTime.WithLabelValues(c.config.PIHoleHostname, "min").Set(queryResponseTimes.Minimum)
+	metrics.QueryResponseTime.WithLabelValues(c.config.PIHoleHostname, "max").Set(queryResponseTimes.Maximum)
+	metrics.QueryResponseTime.WithLabelValues(c.config.PIHoleHostname, "p50").Set(queryResponseTimes.P50)
+	metrics.QueryResponseTime.WithLabelValues(c.config.PIHoleHostname, "p95").Set(queryResponseTimes.P95)
+	metrics.QueryResponseTimeSamples.WithLabelValues(c.config.PIHoleHostname).Set(float64(queryResponseTimes.Count))
+	metrics.QueryResponseTimeWindow.WithLabelValues(c.config.PIHoleHostname).Set(queryResponseTimeLookback.Seconds())
+
 	for queryType, value := range stats.Queries.Types {
 		metrics.QueryTypes.WithLabelValues(c.config.PIHoleHostname, queryType).Set(value)
 	}
 }
 
-func (c *Client) getStatistics() (*StatsSummary, *TopDomains, *TopDomains, *[]PiHoleClient, *Upstreams, *BlockingStatus, error) {
+func (c *Client) getStatistics() (*StatsSummary, *TopDomains, *TopDomains, *[]PiHoleClient, *Upstreams, *BlockingStatus, *QueryResponseTimeSummary, error) {
 	var statsSummary StatsSummary
 	var permittedDomains TopDomains
 	var blockedDomains TopDomains
@@ -163,43 +177,52 @@ func (c *Client) getStatistics() (*StatsSummary, *TopDomains, *TopDomains, *[]Pi
 	var blockedClients TopClients
 	var upstreams Upstreams
 	var piHoleStatus BlockingStatus
+	var queryLog QueryLog
 
 	err := c.apiClient.FetchData("/api/stats/summary", &statsSummary)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching stats summary: %w", err)
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching stats summary: %w", err)
 	}
 
 	err = c.apiClient.FetchData("/api/stats/top_domains?blocked=true&count=10", &blockedDomains)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching blocked domains: %w", err)
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching blocked domains: %w", err)
 	}
 	err = c.apiClient.FetchData("/api/stats/top_domains?blocked=false&count=10", &permittedDomains)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching permitted domains: %w", err)
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching permitted domains: %w", err)
 	}
 
 	err = c.apiClient.FetchData("/api/stats/top_clients?blocked=true&count=10", &blockedClients)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching blocked clients: %w", err)
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching blocked clients: %w", err)
 	}
 	err = c.apiClient.FetchData("/api/stats/top_clients?blocked=false&count=10", &permittedClients)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching permitted clients: %w", err)
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching permitted clients: %w", err)
 	}
 
 	clients := MergeClients(permittedClients.Clients, blockedClients.Clients)
 
 	err = c.apiClient.FetchData("/api/stats/upstreams", &upstreams)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching upstream stats: %w", err)
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching upstream stats: %w", err)
 	}
 
 	err = c.apiClient.FetchData("/api/dns/blocking", &piHoleStatus)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching status: %w", err)
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching status: %w", err)
 	}
 
-	return &statsSummary, &blockedDomains, &permittedDomains, &clients, &upstreams, &piHoleStatus, nil
+	queryLogEndpoint := fmt.Sprintf("/api/queries?from=%d&length=%d", time.Now().Add(-queryResponseTimeLookback).Unix(), queryResponseTimeMaxSamples)
+	err = c.apiClient.FetchData(queryLogEndpoint, &queryLog)
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("error fetching query log: %w", err)
+	}
+
+	queryResponseTimes := NewQueryResponseTimeSummary(queryLog.Queries)
+
+	return &statsSummary, &blockedDomains, &permittedDomains, &clients, &upstreams, &piHoleStatus, &queryResponseTimes, nil
 }
 
 // Close cleans up resources used by the client

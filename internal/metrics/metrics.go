@@ -184,6 +184,33 @@ var (
 		[]string{"hostname", "destination", "destination_name"},
 	)
 
+	QueryResponseTime = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name:      "query_response_time_seconds",
+			Namespace: "pihole",
+			Help:      "DNS query reply time over the recent Pi-hole query log window, in seconds",
+		},
+		[]string{"hostname", "statistic"},
+	)
+
+	QueryResponseTimeSamples = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name:      "query_response_time_samples",
+			Namespace: "pihole",
+			Help:      "Number of DNS queries with reply timing data in the recent Pi-hole query log window",
+		},
+		[]string{"hostname"},
+	)
+
+	QueryResponseTimeWindow = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name:      "query_response_time_window_seconds",
+			Namespace: "pihole",
+			Help:      "Lookback window used to compute Pi-hole DNS query response time metrics, in seconds",
+		},
+		[]string{"hostname"},
+	)
+
 	// QueryTypes - The number of queries made by Pi-hole by type.
 	QueryTypes = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
@@ -224,6 +251,9 @@ func Init() {
 	initMetric("forward_destinations", ForwardDestinations)
 	initMetric("destination_responsetime", ForwardDestinationsResponseTime)
 	initMetric("destination_responsevariance", ForwardDestinationsResponseVariance)
+	initMetric("query_response_time_seconds", QueryResponseTime)
+	initMetric("query_response_time_samples", QueryResponseTimeSamples)
+	initMetric("query_response_time_window_seconds", QueryResponseTimeWindow)
 	initMetric("request_rate", RequestRate)
 	initMetric("querytypes", QueryTypes)
 	initMetric("status", Status)

@@ -251,6 +251,9 @@ scrape_configs:
 |        pihole_top_ads        | This represent the number of top ads made by Pi-hole by domain                            |
 |      pihole_top_sources      | This represent the number of top sources requests made by Pi-hole by source host          |
 | pihole_forward_destinations  | This represent the number of forward destinations requests made by Pi-hole by destination |
+| pihole_query_response_time_seconds | DNS query reply time over the recent Pi-hole query log window, labelled by statistic (`average`, `min`, `max`, `p50`, `p95`) |
+| pihole_query_response_time_samples | Number of DNS queries with reply timing data in the recent Pi-hole query log window |
+| pihole_query_response_time_window_seconds | Lookback window used to compute Pi-hole DNS query response time metrics |
 |      pihole_querytypes       | This represent the number of queries made by Pi-hole by type                              |
 |        pihole_status         | This represent if Pi-hole is enabled                                                      |
 |      queries_last_10min      | This represent the number of queries in the last full slot of 10 minutes                  |

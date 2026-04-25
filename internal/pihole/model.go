@@ -1,6 +1,10 @@
 package pihole
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+	"sort"
+)
 
 type BlockingStatus struct {
 	Blocking string  `json:"blocking"`
@@ -22,6 +26,76 @@ type Upstreams struct {
 	ForwardedQueries int     `json:"forwarded_queries"`
 	TotalQueries     int     `json:"total_queries"`
 	Took             float64 `json:"took"`
+}
+
+type QueryLog struct {
+	Queries []QueryLogEntry `json:"queries"`
+	Took    float64         `json:"took"`
+}
+
+type QueryLogEntry struct {
+	Reply *QueryReply `json:"reply"`
+}
+
+type QueryReply struct {
+	Type string   `json:"type"`
+	Time *float64 `json:"time"`
+}
+
+type QueryResponseTimeSummary struct {
+	Count   int
+	Minimum float64
+	Maximum float64
+	Average float64
+	P50     float64
+	P95     float64
+}
+
+func NewQueryResponseTimeSummary(queries []QueryLogEntry) QueryResponseTimeSummary {
+	responseTimes := make([]float64, 0, len(queries))
+	for _, query := range queries {
+		if query.Reply == nil || query.Reply.Time == nil {
+			continue
+		}
+		responseTime := *query.Reply.Time
+		if responseTime < 0 {
+			continue
+		}
+		responseTimes = append(responseTimes, responseTime)
+	}
+
+	if len(responseTimes) == 0 {
+		return QueryResponseTimeSummary{}
+	}
+
+	sort.Float64s(responseTimes)
+	var total float64
+	for _, responseTime := range responseTimes {
+		total += responseTime
+	}
+
+	return QueryResponseTimeSummary{
+		Count:   len(responseTimes),
+		Minimum: responseTimes[0],
+		Maximum: responseTimes[len(responseTimes)-1],
+		Average: total / float64(len(responseTimes)),
+		P50:     percentile(responseTimes, 0.50),
+		P95:     percentile(responseTimes, 0.95),
+	}
+}
+
+func percentile(sortedValues []float64, quantile float64) float64 {
+	if len(sortedValues) == 0 {
+		return 0
+	}
+	index := int(math.Ceil(quantile*float64(len(sortedValues)))) - 1
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(sortedValues) {
+		index = len(sortedValues) - 1
+	}
+	return sortedValues[index]
 }
 
 type TopDomains struct {
